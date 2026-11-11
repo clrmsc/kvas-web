@@ -91,3 +91,6 @@ fabric.properties
 #ipk/
 ipk/kvas_1.1.9_beta-10-*.ipk
 
+
+# резервные копии с роутера — содержат токен подписки и хеш пароля
+backups/

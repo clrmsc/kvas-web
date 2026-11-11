@@ -476,6 +476,41 @@ function liveStatusText(s) {
   return `${s.live_at} · ${s.live_error || 'нет связи'}`;
 }
 
+// fetchStatusText — состояние загрузки подписки одной строкой для сводки.
+function fetchStatusText(s) {
+  if (!s.configured) return 'ссылка не задана';
+  if (!s.fetch_tried) return 'ещё не скачивалась';
+  if (s.fetch_ok) return `скачана ${s.fetch_at || ''}`.trim();
+  return 'не скачивается';
+}
+
+// renderFetchNotice показывает полосу, когда подписка перестала
+// скачиваться. Раньше такие сбои были видны только в журнале роутера:
+// интерфейс продолжал показывать старые результаты проверки, и понять,
+// что ссылка умерла, было нельзя.
+function renderFetchNotice(s) {
+  const box = $('#sub-fetch-notice');
+  if (!s.configured || !s.fetch_tried || s.fetch_ok) {
+    box.className = 'hidden';
+    box.innerHTML = '';
+    return;
+  }
+
+  const parts = [];
+  if (s.fetch_fails > 1) parts.push(`неудач подряд: ${s.fetch_fails}`);
+  parts.push(s.fetch_ok_at
+    ? `последний раз скачивалась ${s.fetch_ok_at}`
+    : 'ни разу не скачивалась');
+  if (s.fetch_at) parts.push(`последняя попытка ${s.fetch_at}`);
+
+  box.className = 'notice';
+  box.innerHTML = `
+    <div class="title"><span class="dot err"></span>Подписка не скачивается</div>
+    <div class="reason">${esc(s.fetch_error || 'причина неизвестна')}</div>
+    ${s.fetch_hint ? `<div class="advice">${esc(s.fetch_hint)}</div>` : ''}
+    <div class="meta">${esc(parts.join(' · '))}</div>`;
+}
+
 function renderSubscription() {
   const s = subState;
 
@@ -497,7 +532,10 @@ function renderSubscription() {
     stat('Связь через туннель', s.live_check ? liveStatusText(s) : 'не проверяется'),
     stat('Последняя проверка', s.last_check || 'ещё не было'),
     stat('Следующая проверка', s.next_check || (s.enabled ? '—' : 'выключена')),
+    stat('Подписка', fetchStatusText(s)),
   ].join('');
+
+  renderFetchNotice(s);
 
   if (s.last_error) {
     $('#sub-status').insertAdjacentHTML('beforeend',

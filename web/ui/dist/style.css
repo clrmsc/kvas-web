@@ -390,3 +390,34 @@ pre.log {
   /* Фиксированная колонка нужна только там, где строки выстроены рядом. */
   .list .item .action { width: auto; }
 }
+
+/* ---------- Полоса-предупреждение ---------- */
+/* Показывается в карточке, когда что-то перестало работать молча —
+   например, подписка не скачивается. Цвет берём рамкой, а не фоном:
+   так полоса одинаково читается в светлой и тёмной теме. */
+.notice {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.notice.warn { border-left-color: var(--warn); }
+.notice.ok { border-left-color: var(--ok); }
+.notice .title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 14px;
+}
+.notice .reason {
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+.notice .advice { font-size: 13px; color: var(--muted); }
+.notice .meta { font-size: 12px; color: var(--muted); }

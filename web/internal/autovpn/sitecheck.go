@@ -47,7 +47,7 @@ func (m *Manager) StartSiteCheck(raw string) (*SiteRun, error) {
 
 		servers, err := m.Servers(ctx)
 		if err != nil {
-			m.log.Error("подписка не скачана", "err", err)
+			// Причину уже записал и в журнал, и в состояние recordFetch.
 			return
 		}
 		// Порядок — как в последней проверке: сначала те, что считаются

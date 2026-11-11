@@ -110,6 +110,13 @@ func (m *Manager) UpdateSettings(s Settings) (State, error) {
 			next.Results = []probe.Result{}
 			next.LastCheck = time.Time{}
 			next.LastError = ""
+			// Сведения о загрузке тоже относились к прежней ссылке.
+			next.FetchAt = time.Time{}
+			next.FetchOK = false
+			next.FetchOKAt = time.Time{}
+			next.FetchError = ""
+			next.FetchKind = ""
+			next.FetchFails = 0
 		}
 	}
 	if s.Enabled != nil {
@@ -148,13 +155,60 @@ func (m *Manager) UpdateSettings(s Settings) (State, error) {
 	return next, nil
 }
 
-// Servers скачивает подписку и разбирает её.
+// Servers скачивает подписку и разбирает её. Исход каждой попытки
+// запоминается в состоянии: интерфейс должен показывать, что подписка
+// перестала скачиваться, даже когда за ней ходил не пользователь, а
+// сторож связи или переключение сервера.
 func (m *Manager) Servers(ctx context.Context) ([]subscription.Server, error) {
 	st := m.State()
 	if !st.Configured() {
 		return nil, fmt.Errorf("ссылка на подписку не задана")
 	}
-	return subscription.FetchAndParse(ctx, st.URL)
+	servers, err := subscription.FetchAndParse(ctx, st.URL)
+	m.recordFetch(err)
+	return servers, err
+}
+
+// recordFetch запоминает исход загрузки подписки. На диск пишем только
+// когда меняется суть: сторож связи ходит за подпиской каждые несколько
+// минут, а состояние лежит на флешке роутера, которой лишние записи ни к чему.
+func (m *Manager) recordFetch(err error) {
+	now := time.Now()
+
+	m.mu.Lock()
+	prevOK := m.state.FetchOK
+	prevKind := m.state.FetchKind
+	prevMsg := m.state.FetchError
+	hadResult := !m.state.FetchAt.IsZero()
+
+	m.state.FetchAt = now
+	if err == nil {
+		m.state.FetchOK = true
+		m.state.FetchOKAt = now
+		m.state.FetchError = ""
+		m.state.FetchKind = ""
+		m.state.FetchFails = 0
+	} else {
+		m.state.FetchOK = false
+		m.state.FetchError = err.Error()
+		m.state.FetchKind = string(subscription.KindOf(err))
+		m.state.FetchFails++
+	}
+	changed := !hadResult || prevOK != m.state.FetchOK ||
+		prevKind != m.state.FetchKind || prevMsg != m.state.FetchError
+	stateCopy := m.state
+	m.mu.Unlock()
+
+	if err != nil && changed {
+		m.log.Error("подписка не скачана", "err", err,
+			"вид", stateCopy.FetchKind, "неудач_подряд", stateCopy.FetchFails)
+	}
+	if !changed {
+		return
+	}
+	if saveErr := saveState(m.cfg.SubscriptionFile(), stateCopy); saveErr != nil {
+		m.log.Warn("состояние подписки не сохранено", "err", saveErr)
+	}
 }
 
 // CheckRun — идущая проверка. События приходят в Events по мере готовности,

@@ -729,3 +729,79 @@ exit 2
 	}
 	return bin
 }
+
+// Когда подписка перестаёт скачиваться, интерфейс должен узнать об этом
+// из обычного запроса состояния: причину, вид сбоя и подсказку, что делать.
+func TestSubscriptionReportsFetchFailure(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	client := login(t, srv)
+
+	// До первой попытки сбоя быть не должно.
+	var before struct {
+		FetchTried bool   `json:"fetch_tried"`
+		FetchError string `json:"fetch_error"`
+	}
+	getJSON(t, client, srv.URL+"/api/subscription", &before)
+	if before.FetchTried || before.FetchError != "" {
+		t.Errorf("до первой загрузки сбоев быть не должно: %+v", before)
+	}
+
+	// Порт заведомо закрыт, токен — заметный, чтобы проверить, что он
+	// не протекает в интерфейс.
+	const token = "СЕКРЕТНЫЙ-ТОКЕН-9876543210"
+	resp, err := client.Post(srv.URL+"/api/subscription", "application/json",
+		strings.NewReader(`{"url":"http://127.0.0.1:1/subscription/vless/`+token+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("сохранение ссылки вернуло %d", resp.StatusCode)
+	}
+
+	// Любое обращение за серверами приводит к попытке скачать подписку.
+	resp, err = client.Get(srv.URL + "/api/subscription/servers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("ожидался сбой загрузки подписки")
+	}
+
+	var after struct {
+		FetchOK    bool   `json:"fetch_ok"`
+		FetchTried bool   `json:"fetch_tried"`
+		FetchAt    string `json:"fetch_at"`
+		FetchError string `json:"fetch_error"`
+		FetchKind  string `json:"fetch_kind"`
+		FetchHint  string `json:"fetch_hint"`
+		FetchFails int    `json:"fetch_fails"`
+	}
+	getJSON(t, client, srv.URL+"/api/subscription", &after)
+
+	if after.FetchOK {
+		t.Error("подписка не скачалась, но fetch_ok выставлен")
+	}
+	if !after.FetchTried {
+		t.Error("попытка загрузки не отмечена")
+	}
+	if after.FetchAt == "" {
+		t.Error("время попытки не отдано")
+	}
+	if after.FetchError == "" {
+		t.Error("причина сбоя не отдана")
+	}
+	if after.FetchKind != "network" {
+		t.Errorf("вид сбоя %q, ожидался network", after.FetchKind)
+	}
+	if after.FetchHint == "" {
+		t.Error("подсказка не отдана — ради неё всё и затевалось")
+	}
+	if after.FetchFails < 1 {
+		t.Errorf("счётчик неудач = %d, ожидался хотя бы 1", after.FetchFails)
+	}
+	if strings.Contains(after.FetchError, token) {
+		t.Errorf("токен подписки попал в интерфейс: %s", after.FetchError)
+	}
+}

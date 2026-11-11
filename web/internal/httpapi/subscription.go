@@ -8,6 +8,7 @@ import (
 
 	"github.com/clrmsc/kvas-web/web/internal/autovpn"
 	"github.com/clrmsc/kvas-web/web/internal/probe"
+	"github.com/clrmsc/kvas-web/web/internal/subscription"
 )
 
 // subscriptionView — состояние подписки в том виде, в каком его показывает
@@ -23,18 +24,29 @@ type subscriptionView struct {
 	LiveCheck  bool   `json:"live_check"`
 	LiveEvery  int    `json:"live_every_minutes"`
 	// Итог последней проверки связи через туннель.
-	LiveAt      string         `json:"live_at,omitempty"`
-	LiveOK      bool           `json:"live_ok,omitempty"`
-	LiveMS      float64        `json:"live_ms,omitempty"`
-	LiveError   string         `json:"live_error,omitempty"`
-	LiveRepairs int            `json:"live_repairs,omitempty"`
-	LastCheck   string         `json:"last_check,omitempty"`
-	NextCheck   string         `json:"next_check,omitempty"`
-	LastError   string         `json:"last_error,omitempty"`
-	ActiveKey   string         `json:"active_key,omitempty"`
-	ActiveName  string         `json:"active_name,omitempty"`
-	AppliedAt   string         `json:"applied_at,omitempty"`
-	Results     []probe.Result `json:"results"`
+	LiveAt      string  `json:"live_at,omitempty"`
+	LiveOK      bool    `json:"live_ok,omitempty"`
+	LiveMS      float64 `json:"live_ms,omitempty"`
+	LiveError   string  `json:"live_error,omitempty"`
+	LiveRepairs int     `json:"live_repairs,omitempty"`
+	LastCheck   string  `json:"last_check,omitempty"`
+	NextCheck   string  `json:"next_check,omitempty"`
+	LastError   string  `json:"last_error,omitempty"`
+	// Состояние загрузки подписки. Отдельно от LastError: та относится к
+	// проверке серверов, а ссылка может перестать скачиваться и между
+	// проверками — например, когда провайдер сменил домен.
+	FetchOK    bool           `json:"fetch_ok"`
+	FetchTried bool           `json:"fetch_tried"` // была ли вообще попытка
+	FetchAt    string         `json:"fetch_at,omitempty"`
+	FetchOKAt  string         `json:"fetch_ok_at,omitempty"`
+	FetchError string         `json:"fetch_error,omitempty"`
+	FetchKind  string         `json:"fetch_kind,omitempty"`
+	FetchHint  string         `json:"fetch_hint,omitempty"`
+	FetchFails int            `json:"fetch_fails,omitempty"`
+	ActiveKey  string         `json:"active_key,omitempty"`
+	ActiveName string         `json:"active_name,omitempty"`
+	AppliedAt  string         `json:"applied_at,omitempty"`
+	Results    []probe.Result `json:"results"`
 	// History — по дням для каждого сервера, ключ — адрес:порт.
 	History map[string][]autovpn.HistoryPoint `json:"history,omitempty"`
 }
@@ -56,6 +68,12 @@ func (s *Server) subscriptionView() subscriptionView {
 		LiveError:   st.LiveError,
 		LiveRepairs: st.LiveRepairs,
 		LastError:   st.LastError,
+		FetchOK:     st.FetchOK,
+		FetchTried:  !st.FetchAt.IsZero(),
+		FetchError:  st.FetchError,
+		FetchKind:   st.FetchKind,
+		FetchHint:   subscription.FailKind(st.FetchKind).Hint(),
+		FetchFails:  st.FetchFails,
 		ActiveKey:   st.ActiveKey,
 		ActiveName:  st.ActiveName,
 		Results:     st.Results,
@@ -66,6 +84,12 @@ func (s *Server) subscriptionView() subscriptionView {
 	}
 	if !st.LastCheck.IsZero() {
 		v.LastCheck = st.LastCheck.Format("2006-01-02 15:04")
+	}
+	if !st.FetchAt.IsZero() {
+		v.FetchAt = st.FetchAt.Format("2006-01-02 15:04")
+	}
+	if !st.FetchOKAt.IsZero() {
+		v.FetchOKAt = st.FetchOKAt.Format("2006-01-02 15:04")
 	}
 	if !st.LiveAt.IsZero() {
 		v.LiveAt = st.LiveAt.Format("15:04")

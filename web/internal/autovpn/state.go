@@ -48,6 +48,17 @@ type State struct {
 	LiveMS      float64   `json:"live_ms,omitempty"`
 	LiveError   string    `json:"live_error,omitempty"`
 	LiveRepairs int       `json:"live_repairs,omitempty"` // сколько раз туннель чинился сам
+
+	// Итог последней попытки скачать подписку. Пишется при каждой загрузке,
+	// включая те, что делает сторож связи и переключение сервера: раньше
+	// такие сбои уходили только в журнал, и пока ссылка умирала, интерфейс
+	// бодро показывал старые результаты проверки.
+	FetchAt    time.Time `json:"fetch_at,omitempty"`
+	FetchOK    bool      `json:"fetch_ok,omitempty"`
+	FetchOKAt  time.Time `json:"fetch_ok_at,omitempty"` // когда подписка скачалась в последний раз
+	FetchError string    `json:"fetch_error,omitempty"`
+	FetchKind  string    `json:"fetch_kind,omitempty"`  // вид сбоя, см. subscription.FailKind
+	FetchFails int       `json:"fetch_fails,omitempty"` // сколько неудач подряд
 }
 
 // DefaultState — состояние до первой настройки.
