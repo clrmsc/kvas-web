@@ -427,20 +427,50 @@ func keepCurrent(results []probe.Result, activeKey string) (bool, string) {
 	return false, ""
 }
 
-// Apply переключает Квас на сервер с указанным ключом (адрес:порт).
+// findServer ищет сервер подписки по опознавателю, а если не нашёл —
+// пытается опознать прежний выбор по имени.
+//
+// Запасной путь нужен после смены правила построения опознавателя: в
+// сохранённом состоянии лежит ключ старого вида, и сервер по нему больше
+// не находится. Без этого сторож связи не смог бы починить туннель до
+// ближайшей проверки подписки. Имя в подписке может повторяться, поэтому
+// неоднозначное совпадение отвергается: лучше честная ошибка, чем чужая
+// страна втихомолку.
+func (m *Manager) findServer(servers []subscription.Server, key string) *subscription.Server {
+	for i := range servers {
+		if servers[i].Key() == key {
+			return &servers[i]
+		}
+	}
+
+	st := m.State()
+	if key != st.ActiveKey || st.ActiveName == "" {
+		return nil
+	}
+	var found *subscription.Server
+	for i := range servers {
+		if servers[i].Name != st.ActiveName {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = &servers[i]
+	}
+	if found != nil {
+		m.log.Info("прежний выбор опознан по имени", "сервер", found.Name)
+	}
+	return found
+}
+
+// Apply переключает Квас на сервер с указанным опознавателем.
 // Прежний конфиг сохраняется: если xray не поднимется, возвращаем как было.
 func (m *Manager) Apply(ctx context.Context, key string) error {
 	servers, err := m.Servers(ctx)
 	if err != nil {
 		return err
 	}
-	var target *subscription.Server
-	for i := range servers {
-		if servers[i].Key() == key {
-			target = &servers[i]
-			break
-		}
-	}
+	target := m.findServer(servers, key)
 	if target == nil {
 		return fmt.Errorf("сервер %s не найден в подписке", key)
 	}
