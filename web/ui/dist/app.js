@@ -523,6 +523,7 @@ function renderSubscription() {
   $('#sub-time').value = normalizeTime(s.check_time);
   $('#sub-topn').value = String(s.speed_top_n);
   $('#sub-live').checked = s.live_check;
+  $('#sub-meta').checked = s.meta_check;
   $('#sub-live-every').value = String(s.live_every_minutes || 5);
   $('#sub-live-status').textContent = liveStatusText(s);
 
@@ -578,7 +579,7 @@ function renderSubResults(results) {
         : r.speed_error
           ? `скорость не измерена: ${esc(shortError(r.speed_error))}`
           : 'скорость ещё не мерили';
-      metrics = `${ping} · ${speed}`;
+      metrics = `${ping} · ${speed}${metaText(r)}`;
     }
 
     return `
@@ -592,6 +593,16 @@ function renderSubResults(results) {
           : `<button class="btn small" data-apply="${esc(r.key)}"${r.error ? ' disabled' : ''}>Применить</button>`}</span>
       </div>`;
   }).join('');
+}
+
+// metaText показывает доступность Meta у сервера. Пустая строка, если
+// её не мерили: отсутствие замера и ноль удачных попыток — разные вещи.
+function metaText(r) {
+  if (!r.meta_tries) return '';
+  const rate = r.meta_ok / r.meta_tries;
+  const color = rate >= 0.9 ? '' : rate >= 0.7 ? 'var(--warn)' : 'var(--err)';
+  const body = `Instagram ${r.meta_ok} из ${r.meta_tries}`;
+  return ` · ${color ? `<span style="color:${color}">${body}</span>` : body}`;
 }
 
 // renderHistory рисует последние дни столбиками: сверху задержка через
@@ -650,6 +661,7 @@ $('#sub-save-schedule').addEventListener('click', async () => {
         auto_apply: $('#sub-autoapply').checked,
         check_time: $('#sub-time').value || '04:30',
         speed_top_n: Number($('#sub-topn').value),
+        meta_check: $('#sub-meta').checked,
       },
     });
     renderSubscription();

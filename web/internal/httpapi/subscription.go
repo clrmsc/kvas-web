@@ -23,6 +23,7 @@ type subscriptionView struct {
 	SpeedTopN  int    `json:"speed_top_n"`
 	LiveCheck  bool   `json:"live_check"`
 	LiveEvery  int    `json:"live_every_minutes"`
+	MetaCheck  bool   `json:"meta_check"`
 	// Итог последней проверки связи через туннель.
 	LiveAt      string  `json:"live_at,omitempty"`
 	LiveOK      bool    `json:"live_ok,omitempty"`
@@ -63,6 +64,7 @@ func (s *Server) subscriptionView() subscriptionView {
 		SpeedTopN:   st.SpeedTopN,
 		LiveCheck:   st.LiveCheck,
 		LiveEvery:   st.LiveEvery,
+		MetaCheck:   st.MetaCheck,
 		LiveOK:      st.LiveOK,
 		LiveMS:      st.LiveMS,
 		LiveError:   st.LiveError,
@@ -116,6 +118,7 @@ func (s *Server) handleSubscriptionSave(w http.ResponseWriter, r *http.Request) 
 		SpeedTopN *int    `json:"speed_top_n"`
 		LiveCheck *bool   `json:"live_check"`
 		LiveEvery *int    `json:"live_every_minutes"`
+		MetaCheck *bool   `json:"meta_check"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -128,6 +131,7 @@ func (s *Server) handleSubscriptionSave(w http.ResponseWriter, r *http.Request) 
 		SpeedTopN: body.SpeedTopN,
 		LiveCheck: body.LiveCheck,
 		LiveEvery: body.LiveEvery,
+		MetaCheck: body.MetaCheck,
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

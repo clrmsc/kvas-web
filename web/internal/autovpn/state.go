@@ -31,6 +31,12 @@ type State struct {
 	// LiveEvery — как часто выполнять такую проверку, в минутах.
 	LiveEvery int `json:"live_every_minutes"`
 
+	// MetaCheck — мерить ли на суточной проверке доступность Meta и
+	// учитывать ли её при выборе сервера. Задержка и скорость об этом
+	// молчат: туннель бывает исправен, через него открывается всё, а
+	// Instagram теряет половину соединений.
+	MetaCheck bool `json:"meta_check"`
+
 	// History — итоги последних дней по каждому серверу: показывается
 	// столбиком в таблице, чтобы видеть, стабилен ли сервер.
 	History map[string][]HistoryPoint `json:"history,omitempty"`
@@ -70,6 +76,7 @@ func DefaultState() State {
 		SpeedTopN: 5,
 		LiveCheck: true,
 		LiveEvery: 5,
+		MetaCheck: true,
 		Results:   []probe.Result{},
 	}
 }

@@ -56,7 +56,32 @@ type Result struct {
 	// TunnelError — почему через сервер не удалось выйти в интернет.
 	// Открытый порт ещё не означает работающий туннель.
 	TunnelError string `json:"tunnel_error,omitempty"`
-	Checked     string `json:"checked_at"`
+
+	// Доступность Meta: сколько запросов к её узлам прошло из скольких.
+	// Измеряется отдельно от проверки туннеля, потому что это разные вещи:
+	// туннель бывает исправен — через него открываются YouTube и всё
+	// остальное, — а Instagram теряет каждое второе соединение. Так было
+	// в декабре, и по задержке со скоростью такой сервер не отличить.
+	MetaOK    int    `json:"meta_ok,omitempty"`
+	MetaTries int    `json:"meta_tries,omitempty"`
+	MetaError string `json:"meta_error,omitempty"` // последняя причина отказа
+
+	Checked string `json:"checked_at"`
+}
+
+// MetaKnown сообщает, измерялась ли доступность Meta. Ноль удачных
+// попыток и невыполненная проверка — разные вещи, и путать их нельзя:
+// иначе непроверенный сервер выглядел бы наглухо закрытым.
+func (r Result) MetaKnown() bool { return r.MetaTries > 0 }
+
+// MetaRate — доля удачных запросов к Meta, от 0 до 1. Для неизмеренного
+// сервера возвращает 0, поэтому вызывать её имеет смысл только вместе
+// с MetaKnown.
+func (r Result) MetaRate() float64 {
+	if r.MetaTries <= 0 {
+		return 0
+	}
+	return float64(r.MetaOK) / float64(r.MetaTries)
 }
 
 // Reachable сообщает, что входной узел сервера откликнулся.
@@ -88,6 +113,27 @@ type Options struct {
 	// перемеряется всегда: иначе свежие замеры соперников сравнивались бы
 	// с его устаревшим значением, и выбор оказывался бы случайным.
 	ActiveKey string
+
+	// MetaCheck включает замер доступности Meta и учёт его при выборе.
+	MetaCheck bool
+	// MetaURLs — что запрашивать при этом замере.
+	MetaURLs []string
+	// MetaTries — сколько запросов делать к каждому серверу.
+	MetaTries int
+	// MetaTopN — у скольких серверов мерить за одну проверку. Как и со
+	// скоростью, за несколько суток охватываются все серверы подписки.
+	MetaTopN int
+	// MetaTimeout — сколько ждать один такой запрос.
+	MetaTimeout time.Duration
+}
+
+// DefaultMetaURLs — узлы, по которым судим о доступности Meta: сам сайт
+// и два узла сети доставки. Узлы доставки важнее: сайт может открываться,
+// когда картинки и видео уже не грузятся, — а в ленте всё состоит из них.
+var DefaultMetaURLs = []string{
+	"https://www.instagram.com/",
+	"https://scontent-hel3-1.cdninstagram.com/",
+	"https://scontent.cdninstagram.com/",
 }
 
 // DefaultOptions подобраны так, чтобы суточная проверка нескольких десятков
@@ -103,6 +149,10 @@ func DefaultOptions() Options {
 		SpeedTimeout: 6 * time.Second,
 		SpeedLimit:   8 << 20,
 		SpeedTopN:    5,
+		MetaURLs:     DefaultMetaURLs,
+		MetaTries:    8,
+		MetaTopN:     10,
+		MetaTimeout:  8 * time.Second,
 	}
 }
 
@@ -200,6 +250,96 @@ func TunnelCheck(ctx context.Context, s subscription.Server, opt Options) (time.
 		return 0, fmt.Errorf("задержку через туннель измерить не удалось")
 	}
 	return latency, nil
+}
+
+// MetaStat — итог замера доступности Meta у одного сервера.
+type MetaStat struct {
+	OK    int    // сколько запросов прошло
+	Tries int    // сколько сделано
+	Err   string // последняя причина отказа; пусто, если отказов не было
+}
+
+// metaUserAgent — узлы Meta отвечают по-разному на запрос без привычного
+// заголовка, поэтому представляемся обычным браузером.
+const metaUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// MetaReach считает, сколько запросов к узлам Meta проходит через сервер.
+//
+// Успехом считается любой ответ: на запрос без подписи узлы доставки
+// отдают 403 или 404, и это нормально. Важно одно — удалось ли вообще
+// установить соединение и договориться о TLS. Ломается именно это:
+// соединение обрывается на рукопожатии или не открывается вовсе.
+//
+// Возвращённая ошибка означает, что замер не состоялся (не поднялся xray).
+// Отказы самих запросов — это не ошибка, а результат: он в MetaStat.
+func MetaReach(ctx context.Context, s subscription.Server, opt Options) (MetaStat, error) {
+	urls := opt.MetaURLs
+	if len(urls) == 0 {
+		urls = DefaultMetaURLs
+	}
+	tries := opt.MetaTries
+	if tries <= 0 {
+		tries = 10
+	}
+	timeout := opt.MetaTimeout
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+
+	var stat MetaStat
+	var lastErr error
+	err := withTunnel(ctx, s, opt, 30*time.Second, func(proxyAddr string) error {
+		client := socksClient(proxyAddr, timeout)
+		for i := 0; i < tries; i++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, timeout)
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, urls[i%len(urls)], nil)
+			if err != nil {
+				cancel()
+				return err
+			}
+			req.Header.Set("User-Agent", metaUserAgent)
+			resp, err := client.Do(req)
+			stat.Tries++
+			if err != nil {
+				lastErr = err
+				cancel()
+				continue
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			cancel()
+			stat.OK++
+		}
+		return nil
+	})
+	if err != nil {
+		return MetaStat{}, err
+	}
+	if stat.Tries == 0 {
+		return MetaStat{}, fmt.Errorf("доступность Meta измерить не удалось")
+	}
+	if lastErr != nil {
+		stat.Err = lastErr.Error()
+	}
+	return stat, nil
+}
+
+// metaSignificance — с какой разницы доступность Meta о чём-то говорит.
+// На десятке запросов один-два отказа — шум измерения, а не свойство
+// сервера; полтора отказа разницы уже складываются в разный опыт.
+const metaSignificance = 0.15
+
+// MetaBetter сообщает, что у a доступность Meta заметно лучше, чем у b.
+// Неизмеренные серверы не сравниваются: отсутствие замера — не ноль.
+func MetaBetter(a, b Result) bool {
+	if !a.MetaKnown() || !b.MetaKnown() {
+		return false
+	}
+	return a.MetaRate()-b.MetaRate() >= metaSignificance
 }
 
 // socksClient — HTTP-клиент, ходящий через локальный SOCKS5 временного xray.
@@ -450,6 +590,24 @@ func Better(a, b Result) bool {
 	if !a.Alive() {
 		return false
 	}
+	// Доступность Meta важнее скорости. Сервер, теряющий половину
+	// соединений к Instagram, бесполезен, как бы быстро он ни качал, —
+	// а по задержке и скорости он от исправного неотличим.
+	if MetaBetter(a, b) {
+		return true
+	}
+	if MetaBetter(b, a) {
+		return false
+	}
+	return betterBySpeed(a, b)
+}
+
+// betterBySpeed сравнивает два живых сервера по скорости и задержке, не
+// глядя на доступность Meta. Отдельно от Better это нужно при отборе на
+// перепроверку: иначе один неудачный замер опускал бы сервер в хвост
+// рейтинга, туда бы не доходила очередь, и он навсегда остался бы
+// с этим замером — даже если у Meta всё давно наладилось.
+func betterBySpeed(a, b Result) bool {
 	switch {
 	case a.Speed == 0 && b.Speed == 0:
 		return latencyOf(a) < latencyOf(b)

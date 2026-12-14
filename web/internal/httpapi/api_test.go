@@ -805,3 +805,34 @@ func TestSubscriptionReportsFetchFailure(t *testing.T) {
 		t.Errorf("токен подписки попал в интерфейс: %s", after.FetchError)
 	}
 }
+
+func TestSubscriptionMetaCheckSetting(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	client := login(t, srv)
+
+	var initial struct {
+		MetaCheck bool `json:"meta_check"`
+	}
+	getJSON(t, client, srv.URL+"/api/subscription", &initial)
+	if !initial.MetaCheck {
+		t.Error("по умолчанию проверка доступности Meta должна быть включена")
+	}
+
+	resp, err := client.Post(srv.URL+"/api/subscription", "application/json",
+		strings.NewReader(`{"meta_check":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("настройка не сохранилась: код %d", resp.StatusCode)
+	}
+
+	var saved struct {
+		MetaCheck bool `json:"meta_check"`
+	}
+	getJSON(t, client, srv.URL+"/api/subscription", &saved)
+	if saved.MetaCheck {
+		t.Error("выключенная проверка должна сохраняться")
+	}
+}

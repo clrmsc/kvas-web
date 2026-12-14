@@ -57,6 +57,14 @@ func CheckAll(ctx context.Context, servers []subscription.Server, opt Options,
 					r.Speed = old.Speed
 					r.SpeedStale = true
 				}
+				// То же и с доступностью Meta: её меряют не у всех разом,
+				// и без переноса сервер без свежего замера выглядел бы
+				// непроверенным, хотя вчера его проверяли.
+				if old, ok := prev[r.Key]; ok && old.MetaKnown() {
+					r.MetaOK = old.MetaOK
+					r.MetaTries = old.MetaTries
+					r.MetaError = old.MetaError
+				}
 			}
 
 			mu.Lock()
@@ -100,6 +108,10 @@ func CheckAll(ctx context.Context, servers []subscription.Server, opt Options,
 			// сейчас сервер наружу не пускает, показывать её нельзя.
 			results[i].Speed = 0
 			results[i].SpeedStale = false
+			// И доступность Meta тоже: наружу сервер не пускает вовсе.
+			results[i].MetaOK = 0
+			results[i].MetaTries = 0
+			results[i].MetaError = ""
 		} else {
 			results[i].Tunnel = float64(tunnel.Microseconds()) / 1000
 			results[i].TunnelError = ""
@@ -140,7 +152,85 @@ func CheckAll(ctx context.Context, servers []subscription.Server, opt Options,
 			onResult(r)
 		}
 	}
+
+	if !opt.MetaCheck {
+		return results
+	}
+
+	// Четвёртый этап: доступность Meta. Туннель может быть исправен —
+	// через него открывается всё остальное, — а Instagram через него
+	// теряет половину соединений. Ни задержка, ни скорость этого не видят.
+	for _, idx := range metaCandidates(results, opt.MetaTopN, opt.ActiveKey) {
+		if ctx.Err() != nil {
+			break
+		}
+		stat, err := MetaReach(ctx, servers[idx], opt)
+		mu.Lock()
+		if err != nil {
+			// Замер не состоялся — прежние числа честнее выдуманного нуля.
+			results[idx].MetaError = err.Error()
+		} else {
+			results[idx].MetaOK = stat.OK
+			results[idx].MetaTries = stat.Tries
+			results[idx].MetaError = stat.Err
+		}
+		results[idx].Checked = now()
+		r := results[idx]
+		mu.Unlock()
+		if onResult != nil {
+			onResult(r)
+		}
+	}
 	return results
+}
+
+// metaCandidates выбирает, у каких серверов мерить доступность Meta.
+//
+// Порядок тот же, что и у скорости, и по той же причине: сначала текущий
+// сервер — с ним сравнивают остальных, затем ни разу не проверенные,
+// затем лучшие по свежим замерам. За несколько суточных проверок так
+// охватываются все серверы подписки, а не одна и та же верхушка.
+func metaCandidates(results []Result, n int, activeKey string) []int {
+	type candidate struct {
+		idx    int
+		known  bool
+		active bool
+	}
+
+	var alive []candidate
+	for i, r := range results {
+		if !r.Alive() {
+			continue
+		}
+		alive = append(alive, candidate{
+			idx:    i,
+			known:  r.MetaKnown(),
+			active: activeKey != "" && r.Key == activeKey,
+		})
+	}
+
+	sort.SliceStable(alive, func(i, j int) bool {
+		a, b := alive[i], alive[j]
+		if a.active != b.active {
+			return a.active
+		}
+		if a.known != b.known {
+			return !a.known
+		}
+		// Нарочно без учёта доступности: отбирать на перепроверку по её
+		// же прошлому результату — значит никогда не переспросить тех,
+		// у кого он вышел плохим.
+		return betterBySpeed(results[a.idx], results[b.idx])
+	})
+
+	if n > 0 && len(alive) > n {
+		alive = alive[:n]
+	}
+	idx := make([]int, 0, len(alive))
+	for _, c := range alive {
+		idx = append(idx, c.idx)
+	}
+	return idx
 }
 
 // speedCandidates выбирает, у каких серверов мерить скорость.

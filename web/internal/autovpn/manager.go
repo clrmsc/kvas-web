@@ -89,6 +89,7 @@ type Settings struct {
 	SpeedTopN *int
 	LiveCheck *bool
 	LiveEvery *int
+	MetaCheck *bool
 }
 
 // UpdateSettings применяет только переданные поля.
@@ -146,6 +147,22 @@ func (m *Manager) UpdateSettings(s Settings) (State, error) {
 			return m.state, err
 		}
 		next.LiveEvery = *s.LiveEvery
+	}
+	if s.MetaCheck != nil {
+		next.MetaCheck = *s.MetaCheck
+		// Проверку выключили — старые замеры нельзя оставлять: сравнение
+		// серверов смотрит на них само и продолжало бы учитывать то,
+		// от чего пользователь только что отказался.
+		if !next.MetaCheck && next.MetaCheck != m.state.MetaCheck {
+			cleared := make([]probe.Result, len(next.Results))
+			copy(cleared, next.Results)
+			for i := range cleared {
+				cleared[i].MetaOK = 0
+				cleared[i].MetaTries = 0
+				cleared[i].MetaError = ""
+			}
+			next.Results = cleared
+		}
 	}
 
 	if err := saveState(m.cfg.SubscriptionFile(), next); err != nil {
@@ -284,6 +301,7 @@ func (m *Manager) runCheck(ctx context.Context, onResult func(probe.Result)) ([]
 	}
 	opt.SpeedTopN = st.SpeedTopN
 	opt.ActiveKey = st.ActiveKey
+	opt.MetaCheck = st.MetaCheck
 
 	// Прошлые замеры скорости передаём в проверку: они задают, у кого
 	// мерить в этот раз, и сохраняются для остальных серверов.
@@ -413,6 +431,14 @@ func keepCurrent(results []probe.Result, activeKey string) (bool, string) {
 	}
 
 	best := results[0]
+	// Доступность Meta решает раньше скорости — иначе запас по скорости
+	// в 15% удержал бы нас на сервере, через который не открывается лента.
+	if probe.MetaBetter(best, *active) {
+		return false, ""
+	}
+	if probe.MetaBetter(*active, best) {
+		return true, "у текущего сервера лучше доступность Meta"
+	}
 	// Скорость известна у обоих — сравниваем её с запасом.
 	if best.Speed > 0 && active.Speed > 0 {
 		if best.Speed < active.Speed*switchGain {
