@@ -405,7 +405,7 @@ cmd_update_tags_domain_list() {
     local _force=${1:-no}
     ready "Обновление списка заквасок с ${BLUE}GitHub${NOCL}  прошло" 
 
-    curl -so /opt/tmp/tags.list https://raw.githubusercontent.com/qzeleza/kvas/refs/heads/main/opt/etc/conf/tags.list && when_ok "УСПЕШНО" || {
+    curl -fso /opt/tmp/tags.list https://raw.githubusercontent.com/clrmsc/kvas-web/refs/heads/main/opt/etc/conf/tags.list && when_ok "УСПЕШНО" || {
         error "Не удалось обновить список заквасок с ${BLUE}GitHub${NOCL}."
         error "Пожалуйста, проверьте интернет соединение."
         return 1
