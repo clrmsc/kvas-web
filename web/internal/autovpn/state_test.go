@@ -93,3 +93,30 @@ func TestDueNow(t *testing.T) {
 		t.Error("до назначенного времени запускать нельзя")
 	}
 }
+
+// Служба теперь знает пояс роутера: «04:30» — это 04:30 по местному
+// времени, а отметки, записанные ещё в UTC, сравниваются как моменты и
+// лишнего запуска не вызывают.
+func TestScheduleFollowsRouterZone(t *testing.T) {
+	msk := time.FixedZone("MSK", 3*60*60)
+	st := DefaultState()
+	st.CheckTime = "04:30"
+
+	next := st.NextRun(time.Date(2026, 12, 15, 15, 0, 0, 0, msk))
+	if want := time.Date(2026, 12, 16, 1, 30, 0, 0, time.UTC); !next.Equal(want) {
+		t.Errorf("следующая проверка %s, ожидалось %s", next, want)
+	}
+
+	// Проверка 15.12 прошла в 04:38 UTC, то есть в 07:38 по Москве — позже
+	// сегодняшних 04:30. После обновления в тот же день повторять её не надо.
+	st.LastCheck = time.Date(2026, 12, 15, 4, 38, 4, 0, time.UTC)
+	if dueNow(st, time.Date(2026, 12, 15, 15, 0, 0, 0, msk), time.Time{}) {
+		t.Error("после смены пояса проверка повторилась в те же сутки")
+	}
+	if dueNow(st, time.Date(2026, 12, 16, 4, 29, 30, 0, msk), time.Time{}) {
+		t.Error("до 04:30 по местному времени запускать рано")
+	}
+	if !dueNow(st, time.Date(2026, 12, 16, 4, 30, 30, 0, msk), time.Time{}) {
+		t.Error("в 04:30 по местному времени проверка должна запуститься")
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/clrmsc/kvas-web/web/internal/fulltunnel"
 	"github.com/clrmsc/kvas-web/web/internal/httpapi"
 	"github.com/clrmsc/kvas-web/web/internal/kvas"
+	"github.com/clrmsc/kvas-web/web/internal/localtz"
 	"github.com/clrmsc/kvas-web/web/internal/networks"
 	"github.com/clrmsc/kvas-web/web/internal/selfupd"
 	"github.com/clrmsc/kvas-web/web/ui"
@@ -37,6 +38,10 @@ func main() {
 }
 
 func run(args []string) error {
+	// Пояс выставляем первым делом: от него зависят расписание проверки
+	// и время в журнале и интерфейсе.
+	tzFrom, tzErr := localtz.Setup()
+
 	checkOnly := false
 	updateOnly := false
 	siteURL := ""
@@ -82,6 +87,7 @@ func run(args []string) error {
 		return err
 	}
 	defer closeLog()
+	logTimeZone(logger, tzFrom, tzErr)
 
 	am, err := auth.New(cfg.PassFile(), cfg.SessionFile())
 	if err != nil {
@@ -357,4 +363,19 @@ func orDashCLI(v string) string {
 		return "неизвестна"
 	}
 	return v
+}
+
+// logTimeZone сообщает, по какому поясу живёт служба: без этого сдвиг
+// расписания на несколько часов в глаза не бросается.
+func logTimeZone(log *slog.Logger, from string, err error) {
+	if err != nil {
+		log.Warn("часовой пояс роутера не распознан, время идёт по UTC", "err", err)
+		return
+	}
+	if from == "" {
+		from = "система"
+	}
+	now := time.Now()
+	name, _ := now.Zone()
+	log.Info("часовой пояс", "пояс", name, "смещение", now.Format("-07:00"), "источник", from)
 }
