@@ -113,8 +113,8 @@ clashofclans.inbox.supercell.com
 supercell.com
 game.clashroyaleapp.com
 brawlstars.com
-.wbagora.com
-.wbinsights.com
+wbagora.com
+wbinsights.com
 wbgames.com
 
 [openai]
@@ -504,3 +504,9 @@ notion.com
 notion.new
 notion.site
 notion.so
+
+[plex]
+plex.tv
+plex.com
+plex.services
+plexapp.com
