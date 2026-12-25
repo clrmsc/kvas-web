@@ -11,6 +11,12 @@ type XrayOptions struct {
 	ListenPort int    // порт локального SOCKS-входа
 	AccessLog  string
 	ErrorLog   string
+
+	// LegacyLayout включает старую вложенную запись исходящего соединения
+	// (settings.vnext[].users[]) и заголовок Host у websocket. Она нужна
+	// только сборкам xray старше 25.10.15. Начиная с 26.12.22 xray её не
+	// читает и не запускается вовсе. Выбор по версии — LegacyLayoutFor.
+	LegacyLayout bool
 }
 
 // DefaultXrayOptions повторяет то, что Квас использует для рабочего
@@ -84,7 +90,13 @@ func XrayConfig(s Server, opt XrayOptions) ([]byte, error) {
 	case "ws":
 		ws := map[string]any{"path": firstNonEmpty(s.Path, "/")}
 		if s.HostHeader != "" {
-			ws["headers"] = map[string]any{"Host": s.HostHeader}
+			if opt.LegacyLayout {
+				ws["headers"] = map[string]any{"Host": s.HostHeader}
+			} else {
+				// Свежие сборки берут Host из отдельного поля, а заголовок
+				// принимают с предупреждением как устаревший.
+				ws["host"] = s.HostHeader
+			}
 		}
 		stream["wsSettings"] = ws
 	case "grpc":
@@ -113,20 +125,37 @@ func XrayConfig(s Server, opt XrayOptions) ([]byte, error) {
 		},
 		"outbounds": []any{
 			map[string]any{
-				"tag":      "vless",
-				"protocol": "vless",
-				"settings": map[string]any{
-					"vnext": []any{
-						map[string]any{
-							"address": s.Address,
-							"port":    s.Port,
-							"users":   []any{user},
-						},
-					},
-				},
+				"tag":            "vless",
+				"protocol":       "vless",
+				"settings":       outboundSettings(s, user, opt.LegacyLayout),
 				"streamSettings": stream,
 			},
 		},
 	}
 	return json.MarshalIndent(cfg, "", "    ")
+}
+
+// outboundSettings записывает сервер и пользователя в settings исходящего
+// соединения. Плоская запись — поля пользователя прямо в settings рядом с
+// адресом. Вложенная — прежняя settings.vnext[0].users[0].
+func outboundSettings(s Server, user map[string]any, legacy bool) map[string]any {
+	if legacy {
+		return map[string]any{
+			"vnext": []any{
+				map[string]any{
+					"address": s.Address,
+					"port":    s.Port,
+					"users":   []any{user},
+				},
+			},
+		}
+	}
+	settings := map[string]any{
+		"address": s.Address,
+		"port":    s.Port,
+	}
+	for k, v := range user {
+		settings[k] = v
+	}
+	return settings
 }

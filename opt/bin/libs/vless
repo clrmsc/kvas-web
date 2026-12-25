@@ -106,6 +106,71 @@ api_get_query(){
 
 }
 
+xray_flat_outbound() {
+#-------------------------------------------------------------------------------
+#
+#	Функция проверяет, понимает ли установленный xray плоскую запись
+#	исходящего соединения: address, port и id прямо в settings.
+#	Такая запись появилась в 25.10.15, а с 26.12.22 осталась единственной:
+#	со старой вложенной settings.vnext xray не запускается.
+#	Если версию узнать не удалось, считаем сборку свежей.
+#
+#-------------------------------------------------------------------------------
+    local _ver
+    _ver=$("${XRAY}" version 2>/dev/null | awk 'NR == 1 { print $2; exit }')
+    _ver=${_ver#v}
+    case "${_ver}" in
+        [0-9]*.[0-9]*) ;;
+        *) return 0 ;;
+    esac
+    echo "${_ver}" | awk -F. '{
+        split("25.10.15", floor, ".")
+        for (i = 1; i <= 3; i++) {
+            if ($i + 0 > floor[i] + 0) exit 0
+            if ($i + 0 < floor[i] + 0) exit 1
+        }
+        exit 0
+    }'
+}
+
+vless_outbound_settings() {
+#-------------------------------------------------------------------------------
+#
+#	Функция печатает содержимое "settings" исходящего VLESS-соединения
+#	в той записи, которую понимает установленный xray.
+#	$1 — адрес сервера, $2 — порт, $3 — идентификатор, $4 — flow (или пусто)
+#
+#-------------------------------------------------------------------------------
+    local _flow=''
+    if xray_flat_outbound; then
+        [ -n "${4}" ] && _flow="
+                \"flow\": \"${4}\","
+        cat << EOF
+                "address": "${1}",
+                "port": ${2},
+                "id": "${3}",${_flow}
+                "encryption": "none"
+EOF
+    else
+        [ -n "${4}" ] && _flow="
+                                \"flow\": \"${4}\","
+        cat << EOF
+                "vnext": [
+                    {
+                        "address": "${1}",
+                        "port": ${2},
+                        "users": [
+                            {
+                                "id": "${3}",${_flow}
+                                "encryption": "none"
+                            }
+                        ]
+                    }
+                ]
+EOF
+    fi
+}
+
 vless_link_parse() {
 #-------------------------------------------------------------------------------
 #
@@ -210,14 +275,13 @@ vless_link_parse() {
 
     mkdir -p "$(dirname "${_vless_file}")"
 
-    if [ "${vless_security}" = "reality" ]; then
-        # Определяем строку flow
-        local flow_line=""
-        if [ "${need_flow}" = "yes" ]; then
-            flow_line='
-                                "flow": "xtls-rprx-vision",'
-        fi
+    # Сервер и пользователь — в той записи, которую понимает установленный xray
+    local outbound_flow=""
+    [ "${need_flow}" = "yes" ] && outbound_flow="xtls-rprx-vision"
+    local outbound_settings
+    outbound_settings=$(vless_outbound_settings "${vless_address}" "${vless_port}" "${vless_id}" "${outbound_flow}")
 
+    if [ "${vless_security}" = "reality" ]; then
         cat > "${_vless_file}" << EOF
 
 {
@@ -245,18 +309,7 @@ vless_link_parse() {
             "tag": "vless",
             "protocol": "vless",
             "settings": {
-                "vnext": [
-                    {
-                        "address": "${vless_address}",
-                        "port": ${vless_port},
-                        "users": [
-                            {
-                                "id": "${vless_id}",${flow_line}
-                                "encryption": "none"
-                            }
-                        ]
-                    }
-                ]
+${outbound_settings}
             },
             "streamSettings": {
                 "network": "${vless_network}",
@@ -307,18 +360,7 @@ EOF
             "tag": "vless",
             "protocol": "vless",
             "settings": {
-                "vnext": [
-                    {
-                        "address": "${vless_address}",
-                        "port": ${vless_port},
-                        "users": [
-                            {
-                                "id": "${vless_id}",
-                                "encryption": "none"
-                            }
-                        ]
-                    }
-                ]
+${outbound_settings}
             },
             "streamSettings": {
                 "network": "${vless_network}",

@@ -124,6 +124,21 @@ func (s *Server) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	line("скачанный файл работает, версия %s", version)
 
+	// Рабочую конфигурацию проверяем новым клиентом до замены. Xray
+	// 26.12.22 перестал читать старую запись settings.vnext, и без этой
+	// проверки туннель лежал бы, пока идут перезапуск и откат.
+	newConf, err := s.autovpn.PrepareConfig(ctx, newBin)
+	if err != nil {
+		send("error", map[string]string{"error": "новая версия не примет конфигурацию туннеля, " +
+			"обновление отменено, на роутере ничего не менялось. " + err.Error()})
+		return
+	}
+	if newConf != nil {
+		line("старую запись конфигурации (settings.vnext) новая версия не читает, переведённую на новую принимает")
+	} else {
+		line("новая версия принимает конфигурацию туннеля")
+	}
+
 	backup := bin + ".bak"
 	if err := copyFile(bin, backup); err != nil {
 		send("error", map[string]string{"error": "не удалось сохранить прежний xray: " + err.Error()})
@@ -131,8 +146,30 @@ func (s *Server) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	line("прежний клиент сохранён в %s", backup)
 
+	// Конфигурацию пишем до замены клиента. Работающий xray её не
+	// перечитывает, а прежние версии, начиная с 25.10.15, понимают и новую.
+	var prevConf []byte
+	if newConf != nil {
+		if prevConf, err = s.autovpn.SwapConfig(newConf); err != nil {
+			send("error", map[string]string{"error": err.Error()})
+			return
+		}
+		line("конфигурация переведена на новую запись, прежняя сохранена")
+	}
+	restoreConf := func() error {
+		if prevConf == nil {
+			return nil
+		}
+		_, err := s.autovpn.SwapConfig(prevConf)
+		return err
+	}
+
 	if err := os.Rename(newBin, bin); err != nil {
-		send("error", map[string]string{"error": "не удалось заменить файл: " + err.Error()})
+		msg := "не удалось заменить файл: " + err.Error()
+		if rerr := restoreConf(); rerr != nil {
+			msg += "; прежняя конфигурация не возвращена: " + rerr.Error()
+		}
+		send("error", map[string]string{"error": msg})
 		return
 	}
 	_ = os.Chmod(bin, 0o755)
@@ -140,12 +177,20 @@ func (s *Server) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 	line("перезапускаем туннель")
 	if err := s.autovpn.RestartTunnel(ctx); err != nil {
 		line("туннель не поднялся: %v", err)
-		line("возвращаем прежний клиент")
+		if prevConf != nil {
+			line("возвращаем прежний клиент и прежнюю конфигурацию")
+		} else {
+			line("возвращаем прежний клиент")
+		}
 		if rerr := copyFile(backup, bin); rerr != nil {
 			send("error", map[string]string{"error": "откат не удался: " + rerr.Error()})
 			return
 		}
 		_ = os.Chmod(bin, 0o755)
+		if rerr := restoreConf(); rerr != nil {
+			send("error", map[string]string{"error": "прежний клиент возвращён, а прежняя конфигурация — нет: " + rerr.Error()})
+			return
+		}
 		if rerr := s.autovpn.RestartTunnel(ctx); rerr != nil {
 			send("error", map[string]string{"error": "прежний клиент возвращён, но туннель не поднялся: " + rerr.Error()})
 			return
@@ -154,7 +199,7 @@ func (s *Server) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("xray обновлён", "было", installed, "стало", version)
+	s.log.Info("xray обновлён", "было", installed, "стало", version, "конфигурация_переведена", prevConf != nil)
 	send("done", map[string]any{"updated": true, "installed": version,
 		"msg": "xray обновлён до " + version})
 }

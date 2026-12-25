@@ -73,6 +73,13 @@ func (m *Manager) xrayInit() string {
 	return kvas.FindFile(kvas.XrayInitCandidates...)
 }
 
+// legacyLayout сообщает, что установленному xray нужна старая вложенная
+// запись конфигурации. Версию спрашиваем каждый раз: клиент могли обновить
+// из веб-интерфейса или через opkg.
+func (m *Manager) legacyLayout() bool {
+	return subscription.LegacyLayoutFor(kvas.XrayVersion(m.xrayBin()))
+}
+
 // State возвращает копию текущего состояния.
 func (m *Manager) State() State {
 	m.mu.Lock()
@@ -295,6 +302,7 @@ func (m *Manager) runCheck(ctx context.Context, onResult func(probe.Result)) ([]
 	st := m.State()
 	opt := probe.DefaultOptions()
 	opt.XrayBin = m.xrayBin()
+	opt.LegacyLayout = m.legacyLayout()
 	opt.SpeedTestURL = m.cfg.SpeedTestURL
 	if m.cfg.TunnelURL != "" {
 		opt.TunnelURL = m.cfg.TunnelURL
@@ -503,6 +511,7 @@ func (m *Manager) Apply(ctx context.Context, key string) error {
 
 	opt := subscription.DefaultXrayOptions()
 	opt.ListenPort = m.cfg.ProxyPort
+	opt.LegacyLayout = m.legacyLayout()
 	cfgData, err := subscription.XrayConfig(*target, opt)
 	if err != nil {
 		return err
@@ -556,8 +565,19 @@ func (m *Manager) Apply(ctx context.Context, key string) error {
 	return nil
 }
 
-// testConfig просит xray проверить конфигурацию во временном файле.
+// testConfig просит установленный xray проверить конфигурацию.
 func (m *Manager) testConfig(ctx context.Context, cfgData []byte) error {
+	bin := m.xrayBin()
+	if bin == "" {
+		return fmt.Errorf("xray не найден. Искали: %s.\nУстановите его: opkg install xray",
+			strings.Join(kvas.XrayBinCandidates, ", "))
+	}
+	return testConfigWith(ctx, bin, cfgData)
+}
+
+// testConfigWith просит указанный xray проверить конфигурацию во временном
+// файле. Если она не подходит, в ошибке будет объяснение самого xray.
+func testConfigWith(ctx context.Context, bin string, cfgData []byte) error {
 	tmp, err := os.CreateTemp("", "kvasweb-xray-*.json")
 	if err != nil {
 		return err
@@ -569,18 +589,87 @@ func (m *Manager) testConfig(ctx context.Context, cfgData []byte) error {
 	}
 	tmp.Close()
 
-	bin := m.xrayBin()
-	if bin == "" {
-		return fmt.Errorf("xray не найден. Искали: %s.\nУстановите его: opkg install xray",
-			strings.Join(kvas.XrayBinCandidates, ", "))
-	}
 	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(testCtx, bin, "run", "-test", "-c", tmp.Name()).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("xray отверг конфигурацию: %s", kvas.StripANSI(string(out)))
+		return fmt.Errorf("xray отверг конфигурацию: %s", xrayReason(string(out), err))
 	}
 	return nil
+}
+
+// xrayReason вынимает из вывода xray суть отказа. Сначала xray печатает
+// заставку с версией, а причину пишет последней строкой, цепочкой через
+// « > ». Её последнее звено и есть первопричина.
+func xrayReason(out string, runErr error) string {
+	last := ""
+	lines := strings.Split(kvas.StripANSI(out), "\n")
+	for i := len(lines) - 1; i >= 0 && last == ""; i-- {
+		last = strings.TrimSpace(lines[i])
+	}
+	if last == "" {
+		if runErr != nil {
+			return runErr.Error()
+		}
+		return "без объяснений"
+	}
+	if i := strings.LastIndex(last, " > "); i >= 0 {
+		last = strings.TrimSpace(last[i+len(" > "):])
+	}
+	const limit = 400
+	if r := []rune(last); len(r) > limit {
+		last = string(r[:limit]) + "…"
+	}
+	return last
+}
+
+// PrepareConfig проверяет рабочую конфигурацию указанным клиентом xray,
+// обычно только что скачанным и ещё не установленным. Если клиент её не
+// принимает из-за старой вложенной записи (xray 26.12.22 и новее),
+// возвращает конфигурацию, переведённую на новую запись. Её надо записать
+// вместе с заменой клиента. nil без ошибки — менять ничего не нужно.
+func (m *Manager) PrepareConfig(ctx context.Context, bin string) ([]byte, error) {
+	data, err := os.ReadFile(m.cfg.XrayConf)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// Туннель ещё не настроен — проверять нечего.
+			return nil, nil
+		}
+		return nil, err
+	}
+	rejected := testConfigWith(ctx, bin, data)
+	if rejected == nil {
+		return nil, nil
+	}
+
+	modern, changed, err := subscription.ModernizeConfig(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w. Перевести её на новую запись не удалось: %v", rejected, err)
+	}
+	if !changed {
+		return nil, rejected
+	}
+	if err := testConfigWith(ctx, bin, modern); err != nil {
+		return nil, fmt.Errorf("после перевода на новую запись %w", err)
+	}
+	return modern, nil
+}
+
+// SwapConfig записывает рабочую конфигурацию xray и возвращает прежнюю,
+// чтобы вернуть её, если туннель не поднимется. Копия прежней остаётся и
+// на диске, там же, где её оставляет переключение сервера.
+func (m *Manager) SwapConfig(data []byte) ([]byte, error) {
+	prev, err := os.ReadFile(m.cfg.XrayConf)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := m.backupConfig(); err != nil {
+		return nil, err
+	}
+	if err := kvas.WriteFileAtomic(m.cfg.XrayConf, data, 0o644); err != nil {
+		return nil, fmt.Errorf("не удалось записать конфигурацию xray: %w", err)
+	}
+	return prev, nil
 }
 
 func (m *Manager) backupConfig() (string, bool, error) {
@@ -731,7 +820,29 @@ func (m *Manager) waitProxy(ctx context.Context) error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return fmt.Errorf("порт %d не открылся", m.cfg.ProxyPort)
+	err := fmt.Errorf("порт %d не открылся", m.cfg.ProxyPort)
+	if why := m.xrayComplaint(ctx); why != "" {
+		return fmt.Errorf("%w; xray сообщает: %s", err, why)
+	}
+	return err
+}
+
+// xrayComplaint спрашивает xray, чем ему не нравится рабочая конфигурация.
+// Служба запускает его с выводом в /dev/null, и без этого причина отказа
+// теряется: видно только, что порт не открылся. Пустая строка означает, что
+// конфигурация в порядке и дело в другом.
+func (m *Manager) xrayComplaint(ctx context.Context) string {
+	bin := m.xrayBin()
+	if bin == "" || ctx.Err() != nil {
+		return ""
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(testCtx, bin, "run", "-test", "-c", m.cfg.XrayConf).CombinedOutput()
+	if err == nil {
+		return ""
+	}
+	return xrayReason(string(out), err)
 }
 
 func (m *Manager) recordError(err error) {

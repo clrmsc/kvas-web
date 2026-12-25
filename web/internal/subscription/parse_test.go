@@ -87,14 +87,10 @@ func TestXrayConfigForReality(t *testing.T) {
 		} `json:"inbounds"`
 		Outbounds []struct {
 			Settings struct {
-				Vnext []struct {
-					Address string `json:"address"`
-					Port    int    `json:"port"`
-					Users   []struct {
-						ID   string `json:"id"`
-						Flow string `json:"flow"`
-					} `json:"users"`
-				} `json:"vnext"`
+				Address string `json:"address"`
+				Port    int    `json:"port"`
+				ID      string `json:"id"`
+				Flow    string `json:"flow"`
 			} `json:"settings"`
 			StreamSettings struct {
 				Network         string `json:"network"`
@@ -113,10 +109,10 @@ func TestXrayConfigForReality(t *testing.T) {
 		t.Errorf("вход настроен неверно: %+v", cfg.Inbounds[0])
 	}
 	out := cfg.Outbounds[0]
-	if out.Settings.Vnext[0].Address != "n02.example.net" {
-		t.Errorf("адрес сервера %q", out.Settings.Vnext[0].Address)
+	if out.Settings.Address != "n02.example.net" {
+		t.Errorf("адрес сервера %q", out.Settings.Address)
 	}
-	if out.Settings.Vnext[0].Users[0].Flow != "xtls-rprx-vision" {
+	if out.Settings.Flow != "xtls-rprx-vision" {
 		t.Error("для reality должен подставляться flow")
 	}
 	if out.StreamSettings.RealitySettings.PublicKey != "abcPUBKEY" {

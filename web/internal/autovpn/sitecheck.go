@@ -57,6 +57,7 @@ func (m *Manager) StartSiteCheck(raw string) (*SiteRun, error) {
 		m.log.Info("проверка адреса через серверы подписки", "адрес", target, "серверов", len(servers))
 		opt := probe.DefaultOptions()
 		opt.XrayBin = m.xrayBin()
+		opt.LegacyLayout = m.legacyLayout()
 		opt.TunnelURL = target
 
 		probe.SiteCheck(ctx, servers, opt, func(r probe.SiteResult) {

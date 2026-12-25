@@ -102,6 +102,7 @@ func (r Result) Alive() bool {
 // Options — настройки проверки.
 type Options struct {
 	XrayBin      string        // путь к xray, обычно /opt/sbin/xray
+	LegacyLayout bool          // старая запись конфигурации для xray до 25.10.15
 	SpeedTestURL string        // откуда качать при замере скорости
 	TunnelURL    string        // что запрашивать при проверке туннеля
 	LatencyTries int           // сколько раз измерять задержку
@@ -367,6 +368,7 @@ func withTunnel(ctx context.Context, s subscription.Server, opt Options,
 	cfgOpt.ListenPort = port
 	cfgOpt.AccessLog = ""
 	cfgOpt.ErrorLog = ""
+	cfgOpt.LegacyLayout = opt.LegacyLayout
 	cfg, err := subscription.XrayConfig(s, cfgOpt)
 	if err != nil {
 		return err
